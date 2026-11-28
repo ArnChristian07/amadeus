@@ -1,15 +1,19 @@
 import { router } from 'expo-router';
-import { useRef, useState, type ReactNode } from 'react';
-import { Alert, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Alert, AppState, Linking, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Image } from 'expo-image';
 
 import { APP_ICON, APP_ICON_ASPECT } from '@/constants/assets';
 import { Field, Flick, Mono, Scanlines, Segmented, Switch, Title } from '@/components/ui';
+import { useBackend } from '@/llm/brain';
 import { useEngine } from '@/llm/engine';
+import { GEMINI_CONFIGURED, GEMINI_MODEL } from '@/llm/gemini';
 import { MODELS } from '@/llm/models';
 import { cleanName, MAX_NAME_CHARS } from '@/llm/persona';
+import { ensurePermission, permissionState, type PermissionState } from '@/notify/calls';
+import { planCalls } from '@/notify/plan';
 import { useApp } from '@/state/app-store';
 import { cancelVoiceDownload, deleteVoice, downloadVoice, isVoiceInstalled, useVoice } from '@/tts/engine';
 import { TTS_SUPPORTED } from '@/tts/sherpa';
@@ -33,6 +37,7 @@ export default function Config() {
   const insets = useSafeAreaInsets();
   const { settings, setSetting, capacityPct, wipeMemories } = useApp();
   const engine = useEngine();
+  const backend = useBackend();
 
   const wipe = () =>
     Alert.alert('Wipe all memory?', 'Amadeus will forget everything she has archived. This cannot be undone.', [
@@ -76,6 +81,10 @@ export default function Config() {
         </Section>
 
         <Section label="NEURAL MODEL">
+          <Row
+            label="Brain"
+            value={backend === 'cloud' ? `CLOUD · ${GEMINI_MODEL.toUpperCase()}` : GEMINI_CONFIGURED ? 'LOCAL · OFFLINE' : 'LOCAL'}
+          />
           <Row
             label="Model"
             value={`${engine.modelId ? MODELS[engine.modelId].tag : 'NOT INSTALLED'} →`}
@@ -168,9 +177,14 @@ export default function Config() {
               label="Notification style"
               options={['CALL', 'BANNER', 'SILENT'] as const}
               value={settings.notification}
-              onChange={(v) => setSetting('notification', v)}
+              onChange={(v) => {
+                setSetting('notification', v);
+                // Choosing a style that alerts is the moment to ask, not an unprompted dialog later.
+                if (v !== 'SILENT') ensurePermission().catch(() => {});
+              }}
             />
           </Row>
+          <NotifyStatusRows />
           <View className="gap-2 px-4 pb-4 pt-3">
             <Mono className="tracking-[0.2em]">PREVIEW</Mono>
             {settings.notification === 'CALL' && (
@@ -271,6 +285,45 @@ function NotifButton({ label, on }: { label: string; on?: boolean }) {
     <View className={cn('h-10 flex-1 items-center justify-center rounded-sm border', on ? 'border-accent bg-accent' : 'border-line bg-transparent')}>
       <Mono className={cn('tracking-[0.2em]', on ? 'text-bg' : 'text-text')}>{label}</Mono>
     </View>
+  );
+}
+
+/** Permission state and when Amadeus will next call. */
+function NotifyStatusRows() {
+  const { memories, lastTalk, settings } = useApp();
+  const [perm, setPerm] = useState<PermissionState | null>(null);
+
+  const refresh = useCallback(() => {
+    permissionState()
+      .then(setPerm)
+      .catch(() => setPerm('unsupported'));
+  }, []);
+  // Re-check on return from system settings, and after the style changes (which may prompt).
+  useEffect(() => {
+    refresh();
+    const sub = AppState.addEventListener('change', (s) => s === 'active' && refresh());
+    return () => sub.remove();
+  }, [refresh, settings.notification]);
+
+  if (perm === 'unsupported') return <Row label="Permission" value="APP ONLY" />;
+  if (settings.notification === 'SILENT') return null;
+
+  const next = planCalls({ userName: settings.userName, memories, lastTalk })[0];
+  const when = next
+    ? next.at.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).toUpperCase()
+    : 'NONE YET';
+
+  return (
+    <>
+      {perm === 'granted' ? (
+        <Row label="Permission" value="ALLOWED" />
+      ) : perm === 'denied' ? (
+        <Row label="Permission" value="BLOCKED · OPEN SETTINGS →" accent onPress={() => Linking.openSettings()} />
+      ) : (
+        <Row label="Permission" value="ALLOW →" accent onPress={() => ensurePermission().finally(refresh)} />
+      )}
+      <Row label="Next call" value={perm === 'granted' ? when : 'NEEDS PERMISSION'} />
+    </>
   );
 }
 

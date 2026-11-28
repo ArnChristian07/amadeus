@@ -3,13 +3,17 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { KeyboardAvoidingView, Platform, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { CallWaveform } from '@/components/call-waveform';
 import { CharacterSprite } from '@/components/character-sprite';
+import { Clock } from '@/components/clock';
 import { ThinkingStreams } from '@/components/thinking-streams';
 import { IconHangup, IconKeyboard, IconLog, IconSend } from '@/components/icons';
 import { MOODS, type Mood } from '@/constants/moods';
-import { AnimatedView, Ctl, Cursor, Field, Flick, MicButton, Mono, ProgressLine, Scanlines, Waveform, type Bar } from '@/components/ui';
-import { ensureLoaded, getEngine, stopGeneration } from '@/llm/engine';
+import { AnimatedView, Ctl, Cursor, Field, Flick, MicButton, Mono, ProgressLine, Scanlines } from '@/components/ui';
+import { needsLocalLoad, stopGeneration } from '@/llm/brain';
+import { ensureLoaded } from '@/llm/engine';
 import { MAX_INPUT_CHARS } from '@/llm/persona';
+import { onOpener, takeOpener } from '@/notify/calls';
 import { useApp, type Reply } from '@/state/app-store';
 import { listen, type Listening } from '@/stt/engine';
 import { getVoice, isVoiceInstalled, loadVoice, speak as say, stopSpeaking, useVoice, type Utterance } from '@/tts/engine';
@@ -53,8 +57,6 @@ export default function Call() {
   const [line, setLine] = useState('');
   const [mood, setMood] = useState<Mood>(OPENING.mood);
   const [chars, setChars] = useState(0);
-  const [tick, setTick] = useState(0);
-  const [now, setNow] = useState(0);
   const [keyboard, setKeyboard] = useState(false);
   const [draft, setDraft] = useState('');
   const [expr, setExpr] = useState('');
@@ -62,8 +64,8 @@ export default function Call() {
   const [ri, setRi] = useState(0);
   /** Live speech-to-text transcript while holding to talk. */
   const [heard, setHeard] = useState('');
-  /** Smoothed mic loudness 0–1, drives the waveform while listening. */
-  const [level, setLevel] = useState(0);
+  /** Smoothed mic loudness 0–1, read by the waveform on its own clock (a ref, so it never re-renders the screen). */
+  const level = useRef(0);
   const [userText, setUserText] = useState('');
   const [userChars, setUserChars] = useState(0);
   const [viaVoice, setViaVoice] = useState(true);
@@ -92,18 +94,10 @@ export default function Call() {
   const cps = settings.textSpeed;
   const instant = cps >= 80;
 
-  // Animation clock: waveform, voice-synced subtitles and stage timers. Nothing animates at
-  // standby, and the tab stays mounted behind Log/Memory/Config, so only run it when needed.
+  // Per-frame animation (waveform, stage timers) lives in small leaf components with their own
+  // clock, so this screen does not re-render ~26×/s. The tab stays mounted behind Log/Memory/Config,
+  // so those clocks only run while it is focused.
   const focused = useIsFocused();
-  const animating = focused && mode !== 'idle';
-  useEffect(() => {
-    if (!animating) return;
-    const t = setInterval(() => {
-      setTick((n) => n + 1);
-      setNow(Date.now());
-    }, 38);
-    return () => clearInterval(t);
-  }, [animating]);
 
   useEffect(() => {
     const turns = turn.current;
@@ -138,18 +132,26 @@ export default function Call() {
 
   // With the voice on, subtitles follow the audio instead of the typewriter: each phrase
   // appears as it becomes audible, and the line ends when the sound does.
+  // Polled on a timer, not driven by `chars`: `revealed()` reads the wall clock, so reacting to
+  // our own setChars would chain updates. setChars bails out when the count has not moved.
   useEffect(() => {
-    const u = utt.current;
-    if (mode !== 'speaking' || !u) return;
-    if (!streaming && u.done()) {
-      utt.current = null;
-      setChars(line.length);
-      setMode('idle');
-      return;
-    }
-    const r = Math.min(line.length, u.revealed());
-    if (r !== chars) setChars(r);
-  }, [tick, mode, streaming, line, chars]);
+    if (mode !== 'speaking' || !utt.current) return;
+    const sync = () => {
+      const u = utt.current;
+      if (!u) return;
+      if (!streaming && u.done()) {
+        clearInterval(t);
+        utt.current = null;
+        setChars(line.length);
+        setMode('idle');
+        return;
+      }
+      setChars(Math.min(line.length, u.revealed()));
+    };
+    const t = setInterval(sync, 50);
+    sync();
+    return () => clearInterval(t);
+  }, [mode, streaming, line]);
 
   // Typewriter for Amadeus' line, paced by Settings → Text speed. While the model is still
   // streaming, catching up to the end of `line` waits for more tokens instead of finishing.
@@ -203,7 +205,14 @@ export default function Call() {
     const t = setTimeout(() => setWaitedOut(true), GREETING_WAIT_MS);
     return () => clearTimeout(t);
   }, []);
+  /** Open with the reason she called; logged so the model knows what it raised. */
+  const speakOpener = (o: Reply) => {
+    speak(o, true);
+    addMessage('ai', o.text, o.mood);
+  };
   const greet = useEffectEvent(() => {
+    const opener = takeOpener();
+    if (opener) return speakOpener(opener);
     // Skip it if the user already started talking, typing or poking.
     if (turn.current.id === 0 && !line) speak(OPENING);
   });
@@ -212,6 +221,13 @@ export default function Call() {
     greeted.current = true;
     greet();
   }, [wantsVoice, voiceSettled, waitedOut]);
+  // Answered a call while this screen was already open: say it now if she isn't mid-turn.
+  const answered = useEffectEvent(() => {
+    if (!greeted.current) return; // the greeting will pick it up
+    const opener = takeOpener();
+    if (opener && mode === 'idle') speakOpener(opener);
+  });
+  useEffect(() => onOpener(answered), []);
 
   /** Close the current stage (recording its real duration) and start the next one. */
   const advance = useCallback(() => {
@@ -238,7 +254,7 @@ export default function Call() {
     abort();
     const id = turn.current.id;
     const stale = () => id !== turn.current.id;
-    const needsLoad = getEngine().phase !== 'ready';
+    const needsLoad = needsLocalLoad();
     // `ms` are estimates that only drive the progress sweep; stage times shown are measured.
     const st: Stage[] = [
       ...(voice ? [{ label: 'TRANSCRIBING AUDIO', ms: 700 }] : []),
@@ -330,13 +346,15 @@ export default function Call() {
     setMode('listening');
     setUserText('');
     setHeard('');
-    setLevel(0);
+    level.current = 0;
     setStages([]);
     const id = turn.current.id;
     mic.current = listen({
       lang: STT_LANG[settings.language],
       onText: setHeard,
-      onLevel: (v) => setLevel((l) => l * 0.5 + v * 0.5),
+      onLevel: (v) => {
+        level.current = level.current * 0.5 + v * 0.5;
+      },
       onError: (msg) => {
         if (id !== turn.current.id) return;
         mic.current = null;
@@ -376,18 +394,7 @@ export default function Call() {
   const thinking = mode === 'processing';
   const n = stages.length || 1;
   const curDur = stages[stage]?.ms ?? 1;
-  const frac = Math.min(1, (now - stageStart) / curDur);
-  const elapsed = thinking ? (now - started) / 1000 : 0;
-
-  const bars: Bar[] = Array.from({ length: 48 }, (_, i) => {
-    if (speaking) return { h: Math.round(4 + 24 * Math.abs(Math.sin(i * 0.5 + tick * 0.4) * Math.sin(i * 0.13 - tick * 0.17))), c: C.accent };
-    if (listening) return { h: Math.round(3 + 26 * (0.15 + 0.85 * level) * Math.abs(Math.sin(i * 0.9 + tick * 0.7) * Math.cos(i * 0.21 + tick * 0.3))), c: C.text };
-    if (thinking) {
-      const d = Math.abs(((tick * 0.9) % 48) - i);
-      return { h: 3, c: C.accent, o: d < 4 ? 1 - d * 0.2 : 0.18 };
-    }
-    return { h: 2, c: C.lineStrong };
-  });
+  const clockOn = focused && thinking;
 
   const modeLabel = speaking ? '● SPEAKING' : listening ? '● LISTENING' : thinking ? `PROCESSING ${Math.min(stage + 1, n)}/${n}` : 'STANDBY';
   const shownUser = listening ? heard : userText.slice(0, userChars);
@@ -503,18 +510,30 @@ export default function Call() {
                           <Mono className={cn('flex-1 text-[11px] tracking-[0.12em]', done ? 'text-text-2' : active ? 'text-text' : 'text-text-3')}>
                             {st.label + (active ? '…' : '')}
                           </Mono>
-                          <Mono className="text-[11px] tracking-normal">
-                            {done ? stageTimes[i] : active ? ((now - stageStart) / 1000).toFixed(1) + 's' : ''}
-                          </Mono>
+                          {done ? (
+                            <Mono className="text-[11px] tracking-normal">{stageTimes[i]}</Mono>
+                          ) : active ? (
+                            <Clock active={clockOn} ms={100}>
+                              {(now) => <Mono className="text-[11px] tracking-normal">{(Math.max(0, now - stageStart) / 1000).toFixed(1) + 's'}</Mono>}
+                            </Clock>
+                          ) : (
+                            <Mono className="text-[11px] tracking-normal" />
+                          )}
                         </View>
                       );
                     })}
                   </View>
-                  <View className="mt-1">
-                    <ProgressLine pct={((stage + frac) / n) * 100} />
-                  </View>
+                  <Clock active={clockOn}>
+                    {(now) => (
+                      <View className="mt-1">
+                        <ProgressLine pct={((stage + Math.min(1, Math.max(0, now - stageStart) / curDur)) / n) * 100} />
+                      </View>
+                    )}
+                  </Clock>
                   <View className="flex-row items-center justify-between">
-                    <Mono className="tracking-[0.14em]">{`AWAITING RESPONSE · ${elapsed.toFixed(1)}s`}</Mono>
+                    <Clock active={clockOn} ms={100}>
+                      {(now) => <Mono className="tracking-[0.14em]">{`AWAITING RESPONSE · ${(Math.max(0, now - started) / 1000).toFixed(1)}s`}</Mono>}
+                    </Clock>
                     <Pressable role="button" onPress={cancel} hitSlop={10} className="h-8 justify-center">
                       <Mono className="tracking-[0.18em] text-text-2">CANCEL</Mono>
                     </Pressable>
@@ -542,7 +561,7 @@ export default function Call() {
             </Flick>
           ) : (
             <View className="px-2">
-              <Waveform bars={bars} height={32} />
+              <CallWaveform mode={mode} level={level} active={focused} />
             </View>
           )}
 

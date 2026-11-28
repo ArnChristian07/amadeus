@@ -8,6 +8,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
+import { CallService } from '@/notify/call-service';
 import { AppProvider } from '@/state/app-store';
 import { C } from '@/theme/tokens';
 
@@ -31,6 +32,7 @@ export default function RootLayout() {
 
   return (
     <AppProvider>
+      <CallService />
       <StatusBar style="light" />
       <Stack
         screenOptions={{

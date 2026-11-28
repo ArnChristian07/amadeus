@@ -28,7 +28,7 @@ export const cleanName = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, M
  * Facts saved before the user's name was known start with "User". Once it is known, read them
  * with the name instead so the persona doesn't talk about "the user".
  */
-const withName = (text: string, name: string) => (name ? text.replace(/^User(?=['’\s])/, name) : text);
+export const withName = (text: string, name: string) => (name ? text.replace(/^User(?=['’\s])/, name) : text);
 
 /** The extractor's fixed phrasing for the user's own name; see `nameFromFacts`. */
 const SELF_NAME = /^User['’]s name is (.+?)\.?$/i;

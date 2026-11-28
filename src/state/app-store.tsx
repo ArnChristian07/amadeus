@@ -2,7 +2,7 @@ import { File, Paths } from 'expo-file-system';
 import { createContext, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { MOOD_NAMES, type Mood } from '@/constants/moods';
-import { completeInBackground, generate } from '@/llm/engine';
+import { completeInBackground, generate } from '@/llm/brain';
 import { buildChat, buildExtraction, cleanName, nameFromFacts, EXTRACT_GRAMMAR, EXTRACT_MAX_TOKENS, parseExtraction, type ExtractedFact } from '@/llm/persona';
 import { DEFAULT_VOICE, VOICES, type VoiceId } from '@/tts/voices';
 
@@ -63,6 +63,8 @@ type Saved = {
   settings: Partial<Settings>;
   /** Key of the last message already mined for memories. */
   memCursor?: string | null;
+  /** Epoch ms of the last message; drives "it has been a while" check-in calls. */
+  lastTalk?: number | null;
 };
 
 const stateFile = () => new File(Paths.document, 'amadeus-state.json');
@@ -219,6 +221,8 @@ type Store = {
   updateMemory: (id: string, text: string) => void;
   purgeMemory: (id: string) => void;
   wipeMemories: () => void;
+  /** Epoch ms of the last message, or null if they have never talked. */
+  lastTalk: number | null;
   archiveCount: number;
   capacityPct: number;
   settings: Settings;
@@ -233,6 +237,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [memories, setMemories] = useState<MemoryEntry[]>(() => saved?.memories ?? []);
   const [settings, setSettings] = useState<Settings>(() => restoreSettings(saved?.settings));
   const [memCursor, setMemCursor] = useState<string | null>(() => saved?.memCursor ?? null);
+  const [lastTalk, setLastTalk] = useState<number | null>(() => saved?.lastTalk ?? null);
   /** Latest facts on file, read when an extraction pass starts. */
   const knownFacts = useEffectEvent(() => memories.slice(0, EXTRACT_KNOWN));
   const currentName = useEffectEvent(() => settings.userName);
@@ -241,10 +246,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Write-behind: coalesce bursts (streaming, slider drags) into one write.
   useEffect(() => {
     const t = setTimeout(() => {
-      writeSaved({ v: 2, messages, memories, settings, memCursor });
+      writeSaved({ v: 2, messages, memories, settings, memCursor, lastTalk });
     }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [messages, memories, settings, memCursor]);
+  }, [messages, memories, settings, memCursor, lastTalk]);
 
   // Memory extraction: once the conversation goes quiet, mine the next unread exchanges for lasting
   // facts. Runs at low priority on the loaded model; a new reply preempts it and it retries later.
@@ -282,8 +287,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const archiveCount = memories.length;
     return {
       messages,
-      addMessage: (who, text, mood) =>
-        setMessages((m) => m.concat({ k: who + Date.now() + Math.random(), who, t: nowClock(), text, mood, fresh: true })),
+      addMessage: (who, text, mood) => {
+        setMessages((m) => m.concat({ k: who + Date.now() + Math.random(), who, t: nowClock(), text, mood, fresh: true }));
+        setLastTalk(Date.now());
+      },
+      lastTalk,
       reply: (userText, hooks) => {
         const history = messages.filter((m): m is Extract<Message, { who: 'user' | 'ai' }> => m.who !== 'div');
         const chat = buildChat({
@@ -304,7 +312,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settings,
       setSetting: (key, value) => setSettings((s) => ({ ...s, [key]: value })),
     };
-  }, [messages, memories, settings]);
+  }, [messages, memories, settings, lastTalk]);
 
   return <Ctx.Provider value={store}>{children}</Ctx.Provider>;
 }
