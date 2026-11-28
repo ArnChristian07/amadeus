@@ -13,7 +13,7 @@ export type VoiceSpec = {
   archive: string;
   /** Download size, bytes. */
   bytes: number;
-  /** Semitones to shift by default; these base voices sit lower than the character. */
+  /** Semitones to shift by default (0 = the voice's natural pitch). */
   pitch: number;
   /** Speech rate multiplier. Kurisu talks fast and clipped. */
   speed: number;
@@ -29,10 +29,10 @@ const voice = (id: string, tag: string, archive: string, mb: number, pitch: numb
 });
 
 export const VOICES = {
-  hfc: voice('hfc', 'HFC', 'vits-piper-en_US-hfc_female-medium', 67, 1.5, 1.08),
-  kristin: voice('kristin', 'KRISTIN', 'vits-piper-en_US-kristin-medium', 67, 1.5, 1.05),
-  amy: voice('amy', 'AMY', 'vits-piper-en_US-amy-medium', 67, 1, 1.05),
-  ljspeech: voice('ljspeech', 'LJ', 'vits-piper-en_US-ljspeech-medium', 67, 1, 1.05),
+  hfc: voice('hfc', 'HFC', 'vits-piper-en_US-hfc_female-medium', 67, 0, 1.08),
+  kristin: voice('kristin', 'KRISTIN', 'vits-piper-en_US-kristin-medium', 67, 0, 1.05),
+  amy: voice('amy', 'AMY', 'vits-piper-en_US-amy-medium', 67, 0, 1.05),
+  ljspeech: voice('ljspeech', 'LJ', 'vits-piper-en_US-ljspeech-medium', 67, 0, 1.05),
 } as const satisfies Record<string, VoiceSpec>;
 
 export type VoiceId = keyof typeof VOICES;

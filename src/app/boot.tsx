@@ -45,7 +45,7 @@ export default function Boot() {
       <View className="flex-row items-center justify-between">
         <Mono className="tracking-[0.18em]">SYS.BOOT // v0.9.3</Mono>
         <View className="border border-line px-2 py-1">
-          <Mono className="tracking-[0.18em]">FAN-MADE CONCEPT</Mono>
+          <Mono className="tracking-[0.18em]">DEV // ANKURISU</Mono>
         </View>
       </View>
 

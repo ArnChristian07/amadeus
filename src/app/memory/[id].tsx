@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { IconEdit, IconTrash } from '@/components/icons';
 import { BackButton, Button, Flick, Mono, OutlineLink, Scanlines, StatusOverlay, Tag } from '@/components/ui';
-import { useApp } from '@/state/app-store';
+import { ARCHIVE_CAPACITY, useApp } from '@/state/app-store';
 import { cn } from '@/theme/cn';
 import { C } from '@/theme/tokens';
 
@@ -36,7 +36,7 @@ export default function MemoryEntryScreen() {
 
   const purge = () => {
     purgeMemory(id);
-    setPurgedPct(capacityPct - 100 / 2000);
+    setPurgedPct(Math.max(0, capacityPct - 100 / ARCHIVE_CAPACITY));
     setMode('purged');
   };
 

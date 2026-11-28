@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { IconMic, IconSend } from '@/components/icons';
 import { BackButton, Ctl, Field, Flick, Mono, RuleLabel, Scanlines } from '@/components/ui';
+import { MAX_INPUT_CHARS } from '@/llm/persona';
 import { useApp, type Message } from '@/state/app-store';
 import { cn } from '@/theme/cn';
 import { C } from '@/theme/tokens';
@@ -69,7 +70,7 @@ export default function Log() {
       {thinking && <Mono className="px-4 pb-2 tracking-[0.2em] text-accent">AMADEUS IS COMPOSING…</Mono>}
 
       <View className="flex-row gap-2 border-t border-divider bg-surface-bar px-4 py-3">
-        <Field value={draft} onChangeText={setDraft} placeholder="Write to Amadeus…" aria-label="Message" returnKeyType="send" onSubmitEditing={send} />
+        <Field value={draft} onChangeText={setDraft} placeholder="Write to Amadeus…" aria-label="Message" maxLength={MAX_INPUT_CHARS} returnKeyType="send" onSubmitEditing={send} />
         <Ctl onPress={() => router.navigate('/call')} aria-label="Switch to voice">
           <IconMic size={18} color={C.textMuted} />
         </Ctl>

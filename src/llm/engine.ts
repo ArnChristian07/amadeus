@@ -103,6 +103,11 @@ export function scanInstalled() {
   if (!LLAMA_SUPPORTED || state.phase === 'downloading' || state.phase === 'loading' || state.phase === 'ready') return;
   try {
     modelsDir().create({ idempotent: true, intermediates: true });
+    // A download that died with the app leaves a multi-GB `.part` behind.
+    for (const m of MODEL_LIST) {
+      const part = partFile(m);
+      if (part.exists) part.delete();
+    }
     const preferred = readActive();
     const onDisk = MODEL_LIST.filter((m) => modelFile(m).exists);
     const pick = onDisk.find((m) => m.id === preferred) ?? onDisk[0];
@@ -164,7 +169,7 @@ export async function downloadModel(id: ModelId) {
     if (part.exists) part.delete();
     const cancelled = download?.state === 'cancelled';
     set({
-      phase: previous ? 'installed' : 'missing',
+      phase: ctx ? 'ready' : previous ? 'installed' : 'missing',
       modelId: previous,
       error: cancelled ? null : `Download failed: ${message(e)}`,
     });
@@ -193,6 +198,10 @@ let loading: Promise<LlamaContext> | null = null;
 export function ensureLoaded(): Promise<LlamaContext> {
   if (ctx && state.phase === 'ready') return Promise.resolve(ctx);
   if (loading) return loading;
+  if (state.phase === 'downloading') {
+    // `modelId` already names the model being downloaded; keep talking with the one in memory.
+    return ctx ? Promise.resolve(ctx) : Promise.reject(new Error('The neural model is still downloading.'));
+  }
   if (state.phase === 'missing' || state.phase === 'error') scanInstalled();
   const id = state.modelId;
   if (!LLAMA_SUPPORTED) return Promise.reject(new Error('On-device inference is not available on this platform.'));
@@ -200,17 +209,23 @@ export function ensureLoaded(): Promise<LlamaContext> {
 
   const m = MODELS[id];
   set({ phase: 'loading', loadProgress: 0, error: null });
-  loading = initLlama(
-    {
-      model: modelFile(m).uri,
-      n_ctx: CTX_TOKENS,
-      // Metal on iOS. Android's OpenCL path only accelerates Q4_0/Q6_K, so Q4_K_M stays on the CPU.
-      n_gpu_layers: Platform.OS === 'ios' ? 99 : 0,
-      use_mlock: false,
-      flash_attn_type: 'auto',
-    },
-    (p) => set({ loadProgress: p / 100 }),
-  )
+  // Two models in memory at once gets the app killed, so free any previous context first.
+  const previous = ctx;
+  ctx = null;
+  loading = (previous ? previous.release().catch(() => {}) : Promise.resolve())
+    .then(() =>
+      initLlama(
+        {
+          model: modelFile(m).uri,
+          n_ctx: CTX_TOKENS,
+          // Metal on iOS. Android's OpenCL path only accelerates Q4_0/Q6_K, so Q4_K_M stays on the CPU.
+          n_gpu_layers: Platform.OS === 'ios' ? 99 : 0,
+          use_mlock: false,
+          flash_attn_type: 'auto',
+        },
+        (p) => set({ loadProgress: p / 100 }),
+      ),
+    )
     .then((c) => {
       ctx = c;
       set({ phase: 'ready', loadProgress: 1, gpu: c.gpu });
@@ -233,6 +248,12 @@ export function warmUp() {
 }
 
 export async function unload() {
+  if (loading) await loading.catch(() => {});
+  if (ctx) {
+    // Releasing a context mid-completion crashes natively: stop it and let the queue drain.
+    await stopGeneration();
+    await busy;
+  }
   const c = ctx;
   ctx = null;
   if (c) await c.release();
@@ -248,6 +269,8 @@ let busy: Promise<unknown> = Promise.resolve();
  * closed, with the line so far. Calls are serialized; `stopGeneration()` ends the current one early.
  */
 export function generate(messages: ChatMessage[], onChunk?: (c: ReplyChunk) => void, onFirstToken?: () => void): Promise<ReplyChunk> {
+  // A reply always wins over background work: stop it now rather than queueing behind it.
+  preemptBackground();
   const run = async () => {
     const c = await ensureLoaded();
     let raw = '';
@@ -286,7 +309,64 @@ export function generate(messages: ChatMessage[], onChunk?: (c: ReplyChunk) => v
   return p;
 }
 
+/* ── background ────────────────────────────────────────────────────────── */
+
+type BackgroundJob = { preempted: boolean; running: boolean };
+let background: BackgroundJob | null = null;
+
+function preemptBackground() {
+  const job = background;
+  if (!job) return;
+  job.preempted = true;
+  background = null;
+  if (!job.running || !ctx) return;
+  try {
+    // May return void rather than a Promise (see stopGeneration).
+    Promise.resolve(ctx.stopCompletion()).catch(() => {});
+  } catch {}
+}
+
+/**
+ * Low-priority completion for housekeeping (e.g. memory extraction). Only runs when the model is
+ * already in memory: it never triggers a multi-GB load on its own. Resolves `null` if it was
+ * skipped or preempted by a reply or `stopGeneration()`, so the caller can retry later.
+ */
+export function completeInBackground(
+  messages: ChatMessage[],
+  opts: { grammar: string; maxTokens: number },
+): Promise<string | null> {
+  preemptBackground();
+  const job: BackgroundJob = { preempted: false, running: false };
+  background = job;
+  const run = async () => {
+    if (job.preempted || !ctx || state.phase !== 'ready') return null;
+    job.running = true;
+    try {
+      const res = await ctx.completion({
+        messages,
+        jinja: true,
+        enable_thinking: false,
+        grammar: opts.grammar,
+        n_predict: opts.maxTokens,
+        // Extraction wants the most likely reading, not personality.
+        temperature: 0.2,
+        top_p: 0.9,
+        top_k: 40,
+        stop: ['<end_of_turn>', '<eos>'],
+      });
+      return job.preempted ? null : res.text;
+    } finally {
+      job.running = false;
+      if (background === job) background = null;
+    }
+  };
+  const p = busy.then(run, run);
+  busy = p.catch(() => {});
+  return p.catch(() => null);
+}
+
 export async function stopGeneration() {
+  preemptBackground();
   if (!ctx) return;
   try {
     // stopCompletion() may return void rather than a Promise, so don't chain .catch on it.

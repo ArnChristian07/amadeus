@@ -1,10 +1,9 @@
 import { styled } from 'nativewind';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   Pressable,
   Text,
   TextInput,
-  type TextInputInstance,
   View,
   type PressableProps,
   type StyleProp,
@@ -229,30 +228,6 @@ export function Field({ className, ...rest }: React.ComponentProps<typeof TextIn
   );
 }
 
-export function Checkbox({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <Pressable
-      role="checkbox"
-      aria-checked={checked}
-      onPress={() => onChange(!checked)}
-      className="min-h-11 flex-row items-start gap-3 pt-1">
-      <View
-        className={cn(
-          'mt-px size-[18px] items-center justify-center rounded-xs border',
-          checked ? 'border-accent bg-accent glow-sm' : 'border-line-strong bg-surface',
-        )}>
-        {checked && (
-          <View
-            className="h-[5px] w-[9px] border-b-2 border-l-2 border-bg"
-            style={{ transform: [{ rotate: '-45deg' }, { translateY: -1 }] }}
-          />
-        )}
-      </View>
-      <Text className="flex-1 font-saira text-[14px] leading-[20px] text-text-2">{label}</Text>
-    </Pressable>
-  );
-}
-
 /** Rectangular stepped switch. */
 export function Switch({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
@@ -393,77 +368,6 @@ export function Waveform({ bars, height, gap = 3 }: { bars: Bar[]; height: numbe
         <View key={i} className="flex-1 rounded-[1px]" style={{ height: b.h, backgroundColor: b.c, opacity: b.o ?? 1 }} />
       ))}
     </View>
-  );
-}
-
-/** Interval tick that only runs while `active` is true. */
-export function useTick(active: boolean, ms: number) {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setTick((n) => n + 1), ms);
-    return () => clearInterval(t);
-  }, [active, ms]);
-  return tick;
-}
-
-/** Waveform bar helper — the input meter on setup. */
-export function meterBars(count: number, live: boolean, tick: number, maxH: number, minH: number): Bar[] {
-  return Array.from({ length: count }, (_, i) => {
-    const h = live
-      ? minH + (maxH - minH) * Math.abs(Math.sin(i * 0.43 + tick * 0.55) * Math.cos(i * 0.17 - tick * 0.3))
-      : 3 + 3 * Math.abs(Math.sin(i * 0.7));
-    return { h: Math.round(h), c: live ? C.accent : C.lineStrong };
-  });
-}
-
-/* ───────────── Passcode ───────────── */
-
-/** Six-box passcode entry backed by one hidden numeric TextInput. */
-export function CodeInput({
-  value,
-  onChange,
-  label,
-  autoFocus,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  label: string;
-  autoFocus?: boolean;
-}) {
-  const ref = useRef<TextInputInstance>(null);
-  const [focus, setFocus] = useState(false);
-  return (
-    <Pressable onPress={() => ref.current?.focus()} aria-label={label} className="flex-row justify-between">
-      {Array.from({ length: 6 }, (_, i) => {
-        const filled = i < value.length;
-        const current = focus && (i === value.length || (value.length === 6 && i === 5));
-        return (
-          <View
-            key={i}
-            className={cn(
-              'h-[52px] w-11 items-center justify-center rounded-sm border bg-surface',
-              current ? 'border-accent glow-box' : 'border-line',
-            )}>
-            <Text className="font-jb text-[20px] text-text">{filled ? '•' : ''}</Text>
-          </View>
-        );
-      })}
-      <TextInput
-        ref={ref}
-        value={value}
-        autoFocus={autoFocus}
-        onChangeText={(t) => onChange(t.replace(/\D/g, '').slice(0, 6))}
-        onFocus={() => setFocus(true)}
-        onBlur={() => setFocus(false)}
-        keyboardType="number-pad"
-        secureTextEntry
-        maxLength={6}
-        aria-label={label}
-        caretHidden
-        className="absolute size-px opacity-0"
-      />
-    </Pressable>
   );
 }
 

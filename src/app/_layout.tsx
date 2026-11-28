@@ -40,7 +40,6 @@ export default function RootLayout() {
         }}>
         <Stack.Screen name="index" />
         <Stack.Screen name="boot" />
-        <Stack.Screen name="setup" />
         <Stack.Screen name="model" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="(session)" options={{ gestureEnabled: false }} />
         <Stack.Screen name="memory/[id]" options={{ animation: 'slide_from_right' }} />

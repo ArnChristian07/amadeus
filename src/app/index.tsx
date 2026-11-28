@@ -58,7 +58,7 @@ export default function Splash() {
         )}
       </View>
 
-      <Text className="text-center font-saira text-[10px] tracking-[0.8px] text-text-3">Fan-made concept · not an official product</Text>
+      <Text className="text-center font-saira text-[10px] tracking-[0.8px] text-text-3">Developed by AnKurisu</Text>
     </Pressable>
   );
 }

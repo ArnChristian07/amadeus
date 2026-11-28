@@ -6,7 +6,7 @@
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "amadeus",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
     "ios": {
       "icon": "./assets/expo.icon"
     },
@@ -29,7 +29,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
+          "backgroundColor": "#07080A",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
@@ -38,8 +38,19 @@
         "llama.rn",
         {
           "enableEntitlements": true,
-          "entitlementsProfile": ["development", "preview", "production"],
+          "entitlementsProfile": [
+            "development",
+            "preview",
+            "production"
+          ],
           "enableOpenCLAndHexagon": true
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow $(PRODUCT_NAME) to use the microphone so you can talk to Amadeus.",
+          "speechRecognitionPermission": "Allow $(PRODUCT_NAME) to turn your speech into text."
         }
       ]
     ],

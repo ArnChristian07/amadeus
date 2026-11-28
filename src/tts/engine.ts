@@ -20,24 +20,30 @@ import { VOICES, voiceUrl, type VoiceId, type VoiceSpec } from './voices';
  * together. The model's `lengthScale` is stretched by the same factor, so tempo stays put.
  */
 
+/** Download / install progress. Tracked apart from loading, so one never hides the other. */
 export type VoicePhase =
   | 'unsupported' // web
   | 'idle'
   | 'downloading'
   | 'extracting'
-  | 'loading'
-  | 'ready'
   | 'error';
+
+/** The voice in memory. */
+export type VoiceLoadPhase = 'idle' | 'loading' | 'ready' | 'error';
 
 export type VoiceState = {
   phase: VoicePhase;
-  /** Voice being downloaded / loaded / ready. */
+  /** Voice being downloaded (or whose download failed). */
   voiceId: VoiceId | null;
   received: number;
   total: number;
   error: string | null;
   /** Bumped when files on disk change, so install checks re-render. */
   disk: number;
+  loadPhase: VoiceLoadPhase;
+  /** Voice loading or loaded into memory. */
+  loadedId: VoiceId | null;
+  loadError: string | null;
 };
 
 /** Audio scheduled ahead of real time. Enough to ride out JS hiccups, small enough to cancel fast. */
@@ -58,6 +64,9 @@ let state: VoiceState = {
   total: 0,
   error: null,
   disk: 0,
+  loadPhase: 'idle',
+  loadedId: null,
+  loadError: null,
 };
 const listeners = new Set<() => void>();
 
@@ -181,7 +190,7 @@ export function loadVoice(id: VoiceId, pitch: number): Promise<Loaded> {
   const v = VOICES[id];
   const factor = 2 ** (pitch / 12);
   loadingKey = key;
-  set({ phase: 'loading', voiceId: id, error: null });
+  set({ loadPhase: 'loading', loadedId: id, loadError: null });
 
   const run = async (): Promise<Loaded> => {
     await unloadVoice();
@@ -212,11 +221,11 @@ export function loadVoice(id: VoiceId, pitch: number): Promise<Loaded> {
         throw new Error('Voice load superseded.');
       }
       loaded = l;
-      set({ phase: 'ready' });
+      set({ loadPhase: 'ready', loadedId: id });
       return l;
     })
     .catch((e) => {
-      if (loadingKey === key) set({ phase: 'error', error: `Voice failed to load: ${message(e)}` });
+      if (loadingKey === key) set({ loadPhase: 'error', loadError: `Voice failed to load: ${message(e)}` });
       throw e;
     })
     .finally(() => {
@@ -235,7 +244,7 @@ export async function unloadVoice() {
     await l.engine.stopPcmPlayer();
   } catch {}
   await l.engine.destroy().catch(() => {});
-  if (state.phase === 'ready') set({ phase: 'idle' });
+  if (state.loadPhase === 'ready') set({ loadPhase: 'idle', loadedId: null });
 }
 
 /* ── speaking ──────────────────────────────────────────────────────────── */

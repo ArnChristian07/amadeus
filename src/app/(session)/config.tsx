@@ -6,9 +6,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 
 import { APP_ICON, APP_ICON_ASPECT } from '@/constants/assets';
-import { Flick, Mono, Scanlines, Segmented, Switch, Title } from '@/components/ui';
+import { Field, Flick, Mono, Scanlines, Segmented, Switch, Title } from '@/components/ui';
 import { useEngine } from '@/llm/engine';
 import { MODELS } from '@/llm/models';
+import { cleanName, MAX_NAME_CHARS } from '@/llm/persona';
 import { useApp } from '@/state/app-store';
 import { cancelVoiceDownload, deleteVoice, downloadVoice, isVoiceInstalled, useVoice } from '@/tts/engine';
 import { TTS_SUPPORTED } from '@/tts/sherpa';
@@ -47,7 +48,33 @@ export default function Config() {
         <Title>SETTINGS</Title>
       </View>
 
-      <ScrollView contentContainerClassName="pb-6" showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerClassName="pb-6" showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <Section label="PROFILE">
+          <View className="gap-2 px-4 py-3">
+            <Text className={rowLabel} nativeID="name-label">
+              Your name
+            </Text>
+            <Field
+              value={settings.userName}
+              onChangeText={(v) => setSetting('userName', v)}
+              onEndEditing={() => setSetting('userName', cleanName(settings.userName))}
+              placeholder="Not set"
+              aria-labelledby="name-label"
+              autoComplete="given-name"
+              textContentType="givenName"
+              autoCorrect={false}
+              maxLength={MAX_NAME_CHARS}
+              returnKeyType="done"
+              className="flex-none"
+            />
+            <Text className="font-saira text-[12px] leading-[18px] text-text-3">
+              {settings.userName.trim()
+                ? 'What Amadeus calls you.'
+                : 'Leave it blank and she will ask. Once you tell her, it is filled in here.'}
+            </Text>
+          </View>
+        </Section>
+
         <Section label="NEURAL MODEL">
           <Row
             label="Model"
@@ -99,9 +126,14 @@ export default function Config() {
               <Mono className="tracking-[0.12em]">HIGHER</Mono>
             </View>
           </View>
-          <Row label="Language" last>
+          <Row label="Language" last={!(settings.voice && settings.language === 'JAPANESE')}>
             <Segmented label="Language" options={['ENGLISH', 'JAPANESE'] as const} value={settings.language} onChange={(v) => setSetting('language', v)} />
           </Row>
+          {settings.voice && settings.language === 'JAPANESE' && (
+            <Text className="px-4 py-3 font-saira text-[12px] leading-[18px] text-text-3">
+              Voices are English-only, so Japanese replies are shown as subtitles without speech.
+            </Text>
+          )}
         </Section>
 
         <Section label="TEXT">
@@ -185,7 +217,7 @@ export default function Config() {
         <Section label="ABOUT">
           <Row label="Version" value="0.9.3 · BUILD 0418" />
           <Text className="px-4 py-3 font-saira text-[12px] leading-[18px] text-text-3">
-            Fan-made concept. Not an official product and not affiliated with the series&apos; rights holders.
+            Developed by AnKurisu. Not an official product and not affiliated with the series&apos; rights holders.
           </Text>
         </Section>
       </ScrollView>
@@ -264,7 +296,7 @@ function VoiceStatusRow({ id }: { id: VoiceId }) {
     return (
       <Row
         label="Voice status"
-        value={voice.voiceId === id && voice.phase === 'ready' ? 'LOADED · DELETE' : 'INSTALLED · DELETE'}
+        value={voice.loadedId === id && voice.loadPhase === 'ready' ? 'LOADED · DELETE' : 'INSTALLED · DELETE'}
         onPress={() =>
           Alert.alert(`Delete ${v.tag} voice?`, `Frees ${(v.bytes / 1e6).toFixed(0)} MB. You can download it again later.`, [
             { text: 'Cancel', style: 'cancel' },

@@ -1,5 +1,5 @@
-import { router } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { router, useIsFocused } from 'expo-router';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -9,8 +9,10 @@ import { IconHangup, IconKeyboard, IconLog, IconSend } from '@/components/icons'
 import { MOODS, type Mood } from '@/constants/moods';
 import { AnimatedView, Ctl, Cursor, Field, Flick, MicButton, Mono, ProgressLine, Scanlines, Waveform, type Bar } from '@/components/ui';
 import { ensureLoaded, getEngine, stopGeneration } from '@/llm/engine';
+import { MAX_INPUT_CHARS } from '@/llm/persona';
 import { useApp, type Reply } from '@/state/app-store';
-import { getVoice, isVoiceInstalled, loadVoice, speak as say, stopSpeaking, type Utterance } from '@/tts/engine';
+import { listen, type Listening } from '@/stt/engine';
+import { getVoice, isVoiceInstalled, loadVoice, speak as say, stopSpeaking, useVoice, type Utterance } from '@/tts/engine';
 import { breathe, reactA, reactB } from '@/theme/animations';
 import { cn } from '@/theme/cn';
 import { C } from '@/theme/tokens';
@@ -19,8 +21,8 @@ type Mode = 'idle' | 'speaking' | 'listening' | 'processing';
 type Stage = { label: string; ms: number };
 
 const OPENING: Reply = {
-  mood: 'flustered',
-  text: 'Session restored. You were gone six hours and eleven minutes — not that I was counting.',
+  mood: 'neutral',
+  text: 'Connection established. Go ahead — I am listening.',
 };
 
 const REACTIONS: Reply[] = [
@@ -29,15 +31,16 @@ const REACTIONS: Reply[] = [
   { mood: 'flustered', text: 'Fine. I will count that as a greeting.' },
 ];
 
+/** How long the greeting waits for the voice to load before falling back to subtitles only. */
+const GREETING_WAIT_MS = 5000;
+
 /** After a line finishes, hold the expression this long before relaxing to neutral. */
 const MOOD_HOLD_MS = 4000;
 
-/** Simulated speech-to-text utterances while hold-to-talk is held. */
-const UTTERANCES = [
-  'Can you remind me about the lab report deadline?',
-  'What do you think of my new hypothesis?',
-  'I am going to bed soon, I promise.',
-];
+/** Said when hold-to-talk ends without any recognized words. */
+const MISHEARD: Reply = { mood: 'skeptical', text: 'I did not catch that. Hold the button and speak a little closer.' };
+
+const STT_LANG = { ENGLISH: 'en-US', JAPANESE: 'ja-JP' } as const;
 
 /** 03 · Main Call View */
 export default function Call() {
@@ -45,8 +48,9 @@ export default function Call() {
   const { height: winH, width: winW } = useWindowDimensions();
   const { addMessage, reply, settings } = useApp();
 
-  const [mode, setMode] = useState<Mode>('speaking');
-  const [line, setLine] = useState(OPENING.text);
+  // Starts silent: the greeting is spoken once the voice is ready (see below).
+  const [mode, setMode] = useState<Mode>('idle');
+  const [line, setLine] = useState('');
   const [mood, setMood] = useState<Mood>(OPENING.mood);
   const [chars, setChars] = useState(0);
   const [tick, setTick] = useState(0);
@@ -56,7 +60,10 @@ export default function Call() {
   const [expr, setExpr] = useState('');
   const [react, setReact] = useState(0);
   const [ri, setRi] = useState(0);
-  const [ui, setUi] = useState(0);
+  /** Live speech-to-text transcript while holding to talk. */
+  const [heard, setHeard] = useState('');
+  /** Smoothed mic loudness 0–1, drives the waveform while listening. */
+  const [level, setLevel] = useState(0);
   const [userText, setUserText] = useState('');
   const [userChars, setUserChars] = useState(0);
   const [viaVoice, setViaVoice] = useState(true);
@@ -75,6 +82,8 @@ export default function Call() {
   const exprT = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** The line being spoken aloud, when the voice is on. It drives the subtitle reveal. */
   const utt = useRef<Utterance | null>(null);
+  /** The active hold-to-talk recognizer session (resolves once permission is granted). */
+  const mic = useRef<Promise<Listening> | null>(null);
   const clearTimers = () => {
     timers.current.forEach(clearTimeout);
     timers.current = [];
@@ -83,14 +92,18 @@ export default function Call() {
   const cps = settings.textSpeed;
   const instant = cps >= 80;
 
-  // Animation clock: waveform + typewriter + live transcription.
+  // Animation clock: waveform, voice-synced subtitles and stage timers. Nothing animates at
+  // standby, and the tab stays mounted behind Log/Memory/Config, so only run it when needed.
+  const focused = useIsFocused();
+  const animating = focused && mode !== 'idle';
   useEffect(() => {
+    if (!animating) return;
     const t = setInterval(() => {
       setTick((n) => n + 1);
       setNow(Date.now());
     }, 38);
     return () => clearInterval(t);
-  }, []);
+  }, [animating]);
 
   useEffect(() => {
     const turns = turn.current;
@@ -100,19 +113,26 @@ export default function Call() {
       turns.id++;
       stopGeneration();
       stopSpeaking();
+      mic.current?.then((l) => l.cancel());
     };
   }, []);
 
   // Keep the voice loaded (and warmed up) while the call is open, so the first reply has no load cost.
-  const { voice: voiceOn, voiceId, voicePitch } = settings;
+  // The bundled voices are English-only, so Japanese replies stay subtitle-only.
+  const voiceOn = settings.voice && settings.language !== 'JAPANESE';
+  const { voiceId, voicePitch } = settings;
+  // `disk` changes when a voice finishes downloading, so a fresh install loads straight away.
+  const voice = useVoice();
+  const { disk } = voice;
   useEffect(() => {
     if (voiceOn && isVoiceInstalled(voiceId)) loadVoice(voiceId, voicePitch).catch(() => {});
-  }, [voiceOn, voiceId, voicePitch]);
+  }, [voiceOn, voiceId, voicePitch, disk]);
 
   /** Start speaking a new line aloud, if the voice is on and loaded. */
   const startVoice = () => {
     utt.current?.cancel();
-    utt.current = voiceOn && getVoice().phase === 'ready' ? say() : null;
+    const v = getVoice();
+    utt.current = voiceOn && v.loadPhase === 'ready' && v.loadedId === voiceId ? say() : null;
     return utt.current;
   };
 
@@ -149,15 +169,6 @@ export default function Call() {
     return () => clearTimeout(t);
   }, [mode, chars, line, cps, instant, streaming]);
 
-  // Live "transcription" while holding to talk.
-  const utterance = UTTERANCES[ui % UTTERANCES.length];
-  useEffect(() => {
-    if (mode !== 'listening') return;
-    if (userChars >= utterance.length * 0.7) return;
-    const t = setTimeout(() => setUserChars((c) => c + 1), 76);
-    return () => clearTimeout(t);
-  }, [mode, userChars, utterance]);
-
   // Relax back to neutral once she has been idle for a while.
   useEffect(() => {
     if (mode !== 'idle' || mood === 'neutral') return;
@@ -182,6 +193,26 @@ export default function Call() {
     }
   };
 
+  // Greeting: wait for the voice so "Connection established" is heard, not just typed.
+  // With the voice off, not downloaded, or slow to load, it falls back to subtitles.
+  const wantsVoice = voiceOn && isVoiceInstalled(voiceId);
+  const voiceSettled = (voice.loadPhase === 'ready' && voice.loadedId === voiceId) || voice.loadPhase === 'error';
+  const greeted = useRef(false);
+  const [waitedOut, setWaitedOut] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setWaitedOut(true), GREETING_WAIT_MS);
+    return () => clearTimeout(t);
+  }, []);
+  const greet = useEffectEvent(() => {
+    // Skip it if the user already started talking, typing or poking.
+    if (turn.current.id === 0 && !line) speak(OPENING);
+  });
+  useEffect(() => {
+    if (greeted.current || (wantsVoice && !voiceSettled && !waitedOut)) return;
+    greeted.current = true;
+    greet();
+  }, [wantsVoice, voiceSettled, waitedOut]);
+
   /** Close the current stage (recording its real duration) and start the next one. */
   const advance = useCallback(() => {
     const t = Date.now();
@@ -190,8 +221,6 @@ export default function Call() {
     lastStageAt.current = t;
     setStageStart(t);
   }, []);
-
-  const wait = (ms: number) => new Promise<void>((r) => timers.current.push(setTimeout(r, ms)));
 
   /** Abandon the in-flight turn: drop late tokens and stop the model. */
   const abort = () => {
@@ -203,7 +232,9 @@ export default function Call() {
     utt.current = null;
   };
 
-  const process = async (text: string, voice: boolean) => {
+  /** Run a turn. Voice turns pass the pending transcript, shown as `preview` until it lands. */
+  const process = async (input: string | Promise<string>, preview = '') => {
+    const voice = typeof input !== 'string';
     abort();
     const id = turn.current.id;
     const stale = () => id !== turn.current.id;
@@ -218,8 +249,9 @@ export default function Call() {
     const now = Date.now();
     setMode('processing');
     setMood('thinking');
-    setUserText(text);
-    if (!voice) setUserChars(text.length);
+    const shown = voice ? preview : input;
+    setUserText(shown);
+    setUserChars(shown.length);
     setViaVoice(voice);
     setStages(st);
     setStage(0);
@@ -227,16 +259,23 @@ export default function Call() {
     setStageStart(now);
     lastStageAt.current = now;
     setStageTimes([]);
-    addMessage('user', text);
-
     try {
+      let text = voice ? '' : input;
       if (voice) {
-        // Speech-to-text is not wired yet (whisper.rn); the utterance is still simulated.
-        await wait(700);
+        // Wait for the recognizer to finalize the last words spoken before release.
+        text = (await input).trim();
         if (stale()) return;
+        if (!text) {
+          setUserText('');
+          setStages([]);
+          speak(MISHEARD);
+          return;
+        }
+        setUserText(text);
         setUserChars(text.length);
         advance();
       }
+      addMessage('user', text);
       if (needsLoad) {
         await ensureLoaded();
         if (stale()) return;
@@ -287,28 +326,41 @@ export default function Call() {
 
   const holdStart = () => {
     abort();
+    mic.current?.then((l) => l.cancel());
     setMode('listening');
     setUserText('');
-    setUserChars(0);
-    setUi((n) => n + 1);
+    setHeard('');
+    setLevel(0);
     setStages([]);
+    const id = turn.current.id;
+    mic.current = listen({
+      lang: STT_LANG[settings.language],
+      onText: setHeard,
+      onLevel: (v) => setLevel((l) => l * 0.5 + v * 0.5),
+      onError: (msg) => {
+        if (id !== turn.current.id) return;
+        mic.current = null;
+        speak({ mood: 'sad', text: msg });
+      },
+    });
   };
 
   const holdEnd = () => {
     if (mode !== 'listening') return;
-    if (userChars < 3) {
-      setMode('idle');
-      setUserText('');
-      return;
-    }
-    process(utterance, true);
+    const session = mic.current;
+    mic.current = null;
+    if (!session) return setMode('idle');
+    process(
+      session.then((l) => l.stop()),
+      heard,
+    );
   };
 
   const send = () => {
     const t = draft.trim();
     if (!t) return;
     setDraft('');
-    process(t, false);
+    process(t);
   };
 
   const poke = () => {
@@ -329,7 +381,7 @@ export default function Call() {
 
   const bars: Bar[] = Array.from({ length: 48 }, (_, i) => {
     if (speaking) return { h: Math.round(4 + 24 * Math.abs(Math.sin(i * 0.5 + tick * 0.4) * Math.sin(i * 0.13 - tick * 0.17))), c: C.accent };
-    if (listening) return { h: Math.round(3 + 26 * Math.abs(Math.sin(i * 0.9 + tick * 0.7) * Math.cos(i * 0.21 + tick * 0.3))), c: C.text };
+    if (listening) return { h: Math.round(3 + 26 * (0.15 + 0.85 * level) * Math.abs(Math.sin(i * 0.9 + tick * 0.7) * Math.cos(i * 0.21 + tick * 0.3))), c: C.text };
     if (thinking) {
       const d = Math.abs(((tick * 0.9) % 48) - i);
       return { h: 3, c: C.accent, o: d < 4 ? 1 - d * 0.2 : 0.18 };
@@ -338,7 +390,7 @@ export default function Call() {
   });
 
   const modeLabel = speaking ? '● SPEAKING' : listening ? '● LISTENING' : thinking ? `PROCESSING ${Math.min(stage + 1, n)}/${n}` : 'STANDBY';
-  const shownUser = listening ? utterance.slice(0, userChars) : userText.slice(0, userChars);
+  const shownUser = listening ? heard : userText.slice(0, userChars);
   const showUser = (listening || thinking || speaking) && (listening || !!userText);
   const userTyping = listening || (thinking && viaVoice && stage === 0);
   const userState = listening ? '● LIVE' : thinking && viaVoice && stage === 0 ? 'TRANSCRIBING…' : thinking ? 'SENT' : 'DELIVERED ✓';
@@ -479,6 +531,7 @@ export default function Call() {
                 onChangeText={setDraft}
                 placeholder="Type a message…"
                 aria-label="Message"
+                maxLength={MAX_INPUT_CHARS}
                 autoFocus
                 returnKeyType="send"
                 onSubmitEditing={send}
