@@ -59,7 +59,7 @@
         "expo-build-properties",
         {
           "android": {
-            "extraProguardRules": "# WorkManager (expo-notifications, background downloader) loads its Room DB by name.\n-keep class * extends androidx.room.RoomDatabase { *; }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n-keep class androidx.work.** { *; }\n-dontwarn androidx.work.**"
+            "extraProguardRules": "# WorkManager (expo-notifications, background downloader) loads its Room DB by name.\n-keep class * extends androidx.room.RoomDatabase { *; }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n-keep class androidx.work.** { *; }\n-dontwarn androidx.work.**\n# sherpa-onnx (on-device TTS): libsherpa-onnx-jni reads its Kotlin config/result classes by field and method name.\n# Without this, R8 renames them in release builds and the voice fails to load.\n-keep class com.k2fsa.sherpa.onnx.** { *; }\n-keep class com.sherpaonnx.** { *; }\n-dontwarn com.k2fsa.sherpa.onnx.**"
           }
         }
       ]

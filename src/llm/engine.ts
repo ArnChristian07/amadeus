@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 import { parseMoodTag, type Mood } from '@/constants/moods';
 
 import { LLAMA_SUPPORTED, initLlama, type LlamaContext } from './llama';
-import { MODELS, MODEL_LIST, type ModelId, type ModelSpec } from './models';
+import { LEGACY_MODEL_FILES, MODELS, MODEL_LIST, type ModelId, type ModelSpec } from './models';
 import { REPLY_GRAMMAR, type ChatMessage } from './persona';
 
 /**
@@ -41,6 +41,19 @@ export type ReplyChunk = { mood: Mood; text: string };
 
 const CTX_TOKENS = 4096;
 const MAX_REPLY_TOKENS = 200;
+/** Qwen3 (ChatML) end-of-turn tokens. */
+const STOP = ['<|im_end|>', '<|endoftext|>'];
+
+/**
+ * Qwen3 is a hybrid reasoner. Thinking is off for every call: `enable_thinking: false` makes the
+ * template emit an empty think block, and the `/no_think` soft switch on the last user turn backs
+ * that up, so tokens go straight to the spoken reply instead of hidden reasoning.
+ */
+function noThink(messages: ChatMessage[]): ChatMessage[] {
+  const i = messages.findLastIndex((m) => m.role === 'user');
+  if (i < 0) return messages;
+  return messages.map((m, j) => (j === i ? { ...m, content: `${m.content} /no_think` } : m));
+}
 
 /* ── state ─────────────────────────────────────────────────────────────── */
 
@@ -107,6 +120,10 @@ export function scanInstalled() {
     for (const m of MODEL_LIST) {
       const part = partFile(m);
       if (part.exists) part.delete();
+    }
+    // Models dropped from the catalog would otherwise sit on disk forever, unreachable from the UI.
+    for (const name of LEGACY_MODEL_FILES) {
+      for (const f of [new File(modelsDir(), name), new File(modelsDir(), `${name}.part`)]) if (f.exists) f.delete();
     }
     const preferred = readActive();
     const onDisk = MODEL_LIST.filter((m) => modelFile(m).exists);
@@ -218,7 +235,7 @@ export function ensureLoaded(): Promise<LlamaContext> {
         {
           model: modelFile(m).uri,
           n_ctx: CTX_TOKENS,
-          // Metal on iOS. Android's OpenCL path only accelerates Q4_0/Q6_K, so Q4_K_M stays on the CPU.
+          // Metal on iOS. Android's OpenCL path only accelerates Q4_0/Q6_K, so the Q4_K_XL quants stay on the CPU.
           n_gpu_layers: Platform.OS === 'ios' ? 99 : 0,
           use_mlock: false,
           flash_attn_type: 'auto',
@@ -277,19 +294,20 @@ export function generate(messages: ChatMessage[], onChunk?: (c: ReplyChunk) => v
     let first = true;
     const res = await c.completion(
       {
-        messages,
+        messages: noThink(messages),
         jinja: true,
         enable_thinking: false,
+        reasoning_format: 'none',
         grammar: REPLY_GRAMMAR,
         n_predict: MAX_REPLY_TOKENS,
-        // Gemma 4 model-card sampling.
-        temperature: 1.0,
-        top_p: 0.95,
-        top_k: 64,
+        // Qwen3 model-card sampling for non-thinking mode.
+        temperature: 0.7,
+        top_p: 0.8,
+        top_k: 20,
         min_p: 0.0,
         penalty_repeat: 1.05,
         penalty_last_n: 128,
-        stop: ['<end_of_turn>', '<eos>'],
+        stop: STOP,
       },
       ({ token }) => {
         if (first) {
@@ -343,16 +361,17 @@ export function completeInBackground(
     job.running = true;
     try {
       const res = await ctx.completion({
-        messages,
+        messages: noThink(messages),
         jinja: true,
         enable_thinking: false,
+        reasoning_format: 'none',
         grammar: opts.grammar,
         n_predict: opts.maxTokens,
         // Extraction wants the most likely reading, not personality.
         temperature: 0.2,
         top_p: 0.9,
         top_k: 40,
-        stop: ['<end_of_turn>', '<eos>'],
+        stop: STOP,
       });
       return job.preempted ? null : res.text;
     } finally {

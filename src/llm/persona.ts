@@ -175,7 +175,7 @@ export function buildChat(input: PersonaInput): ChatMessage[] {
     m.who === 'user' ? { role: 'user', content: m.text } : { role: 'assistant', content: `[${m.mood ?? 'neutral'}] ${m.text}` },
   );
   turns.push({ role: 'user', content: input.userText });
-  // Gemma templates expect the conversation to open on a user turn.
+  // Chat templates expect the conversation to open on a user turn.
   while (turns[0]?.role === 'assistant') turns.shift();
   // ...and to alternate strictly. A cancelled or failed turn leaves two user messages in a row,
   // so fold same-role neighbours together instead of sending a sequence the template rejects.
